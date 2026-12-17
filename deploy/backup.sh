@@ -42,6 +42,8 @@ docker compose exec -T db pg_dump -U guga -Fc guga > "$BACKUP_DIR/db-$TS.dump"
 if docker volume inspect "$UPLOADS_VOLUME" >/dev/null 2>&1; then
   docker run --rm -v "$UPLOADS_VOLUME":/data:ro -v "$BACKUP_DIR":/backup "$PG_IMAGE" \
     tar czf "/backup/uploads-$TS.tar.gz" -C /data .
+  # 容器内写入的文件不受宿主机 umask 影响，单独收紧权限
+  chmod 600 "$BACKUP_DIR/uploads-$TS.tar.gz" 2>/dev/null || true
 else
   echo "⚠️ 卷 $UPLOADS_VOLUME 不存在，跳过 uploads" >&2
 fi
