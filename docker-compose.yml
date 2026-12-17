@@ -2,15 +2,17 @@ version: "3.8"
 
 services:
   db:
-    image: postgres:16-alpine
+    # 固定 digest：避免上游 postgres:16-alpine 更新导致重建环境行为漂移
+    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
     restart: unless-stopped
     environment:
       POSTGRES_DB: guga
       POSTGRES_USER: guga
-      POSTGRES_PASSWORD: ${PGPASSWORD:-guga}
+      # 强制要求显式提供，不使用弱默认密码
+      POSTGRES_PASSWORD: ${PGPASSWORD:?PGPASSWORD 必须设置（/opt/guga/.env）}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # 首次启动自动建表
+      # 首次启动自动建表；后续表结构变更由 backend 启动时的幂等 initDb 执行
       - ./server/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U guga -d guga"]
@@ -20,15 +22,17 @@ services:
 
   backend:
     # 生产环境从 GitHub Container Registry 拉取（CI 已构建好，服务器只增量拉取变化的层）
-    image: ghcr.io/one-white-crow/personal_space-backend:latest
+    # CI 同时推 :latest 和 :sha-<commit>。生产部署显式传 IMAGE_TAG=sha-xxx，
+    # 版本固定可复现；回退时把 IMAGE_TAG 指回旧 tag 即可。
+    image: ghcr.io/one-white-crow/personal_space-backend:${IMAGE_TAG:-latest}
     # 本地开发时可用 build（docker compose up --build）；生产部署用 --no-build + pull
     build:
       context: ./server
     restart: unless-stopped
     environment:
       PORT: "3000"
-      DATABASE_URL: postgres://guga:${PGPASSWORD:-guga}@db:5432/guga
-      JWT_SECRET: ${JWT_SECRET:-please-change-me}
+      DATABASE_URL: postgres://guga:${PGPASSWORD:?PGPASSWORD 必须设置（/opt/guga/.env）}@db:5432/guga
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须设置（/opt/guga/.env）}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-465}
       SMTP_USER: ${SMTP_USER:-}
@@ -42,7 +46,8 @@ services:
         condition: service_healthy
 
   nginx:
-    image: nginx:alpine
+    # 固定 digest，保证任意时间重建得到同一版本
+    image: nginx:alpine@sha256:892bb2152464f0c5d8972593a5f5afaf8054552580b699d95f8ff4af08c2d33d
     restart: unless-stopped
     ports:
       - "80:80"

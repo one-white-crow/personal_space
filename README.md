@@ -41,7 +41,12 @@
 │   ├── schema.sql          # 建表语句
 │   └── Dockerfile
 ├── docker-compose.yml      # postgres + backend + nginx
-├── nginx.conf              # 前端静态 + /api 反代
+├── nginx.conf              # 前端静态 + /api 反代 + 简历子站 vhost
+├── deploy/
+│   ├── bootstrap.sh        # 新服务器一次性初始化（Docker/目录/可选 Tunnel）
+│   ├── backup.sh           # 全量备份（db + uploads + portfolio + 配置）
+│   └── rollback.sh         # 后端镜像 / 前端快照回退
+├── docs/服务器重建手册.md    # 换服务器、恢复数据、日常运维完整手册
 └── .github/workflows/deploy.yml  # CI/CD
 ```
 
@@ -134,25 +139,35 @@ docker compose version
 
 推送代码到 `main` 分支即自动部署，或在 Actions 页面手动点 **Run workflow**。
 
-部署采用**增量方式**，只处理改动过的部分：
+部署采用**增量方式**，只处理改动过的部分；CI 顺序为「快照 → 同步 → 部署」：
 
-1. **构建**（在 GitHub Actions 完成）：用 layer cache 构建后端镜像，只重建代码改动影响的层，推送到 GHCR（`ghcr.io/one-white-crow/personal_space-backend`）。
+1. **构建**（在 GitHub Actions 完成）：用 layer cache 构建后端镜像，只重建代码改动影响的层，推送到 GHCR（`ghcr.io/one-white-crow/personal_space-backend`，同时推 `:latest` 与 `:sha-<commit>`）。
 2. **部署**（CI 推送到服务器，服务器无需访问 GitHub）：
-   - `rsync` 增量同步代码（只传变化的文件；`.env`、`uploads/` 等被排除保护）；
+   - **部署前快照**（在 rsync 之前）：`pg_dump` 数据库 + 打包旧前端/配置 + 保留上一版镜像标记，
+     存在 `/opt/guga/backups/`（各保留 10 份）；
+   - `rsync` 增量同步代码（`--delete` 同步，只传变化文件；`.env`、`backups/`、`.current_tag`、`.previous_tag`、`uploads/` 等被排除保护）；
    - `docker compose pull backend` —— Docker 只下载镜像中变化的层，未变化的层复用本地缓存；
-   - `docker compose up -d --no-build` —— 只重启有变化的服务，db / nginx 保持不变。
+   - `docker compose up -d --no-build` —— 只重启有变化的服务，db / nginx 保持不变；
+   - `docker compose config -q` 校验变量与编排、`nginx -t` + reload 应用配置，最后 `/api/health` 冒烟。
 
 **各类改动的实际影响**：
 
 | 改动内容 | 部署行为 |
 |---|---|
-| 前端（`index.html` / `sw.js` / 图标） | 只更新静态文件，nginx 直接读取，不重建镜像、不重启容器 |
+| 前端（`index.html` / `sw.js` / 图标） | 只更新静态文件，nginx 直接读取，不重建镜像、不重启容器（记得 bump `sw.js` 版本） |
 | 后端代码（`server/src`） | 只重建镜像最后几层，pull 变化层并重启 backend |
+| `server/schema.sql` | backend 启动时幂等执行 `initDb()`，新增表/索引自动补齐（必须保持 `IF NOT EXISTS`） |
 | `server/package.json`（依赖） | 才重新执行 `npm install` |
-| 数据库 / nginx 配置 | 数据卷持久化，容器保持不变 |
+| 数据库 / nginx 配置 | 数据卷持久化；nginx 配置热加载；改 compose 的 volumes/ports 可能需手动 `docker compose up -d nginx` 重建容器 |
 
 > 提示：GHCR 镜像默认继承仓库可见性。如果仓库是 Public，镜像通常也是 Public，服务器可直接 pull；若为 Private，workflow 已用 `GITHUB_TOKEN` 自动登录，无需额外配置。
 
+### 5. 备份、回滚与重建
+
+- **全量备份**：`bash /opt/guga/deploy/backup.sh`（db + uploads 卷 + `/opt/portfolio` + 配置，默认保留 14 天；可配 `OFFSITE_DIR` 拷到异地目录，建议加 cron 每日执行）。
+- **回滚**：`bash /opt/guga/deploy/rollback.sh list` / 直接执行（上一版镜像）/ `sha-xxxx` / `frontend`（前端快照）。
+- **换服务器重建**：`ssh root@<IP> 'bash -s' < deploy/bootstrap.sh`，再配 Secrets、推 main、加 Cloudflare 路由、按需恢复数据；完整步骤见 [`docs/服务器重建手册.md`](docs/服务器重建手册.md)。
+- **安全**：compose 已去掉弱默认值（`PGPASSWORD`/`JWT_SECRET` 缺失会直接报错）；基础镜像用 digest 固定；nginx 屏蔽 `/server`、`/deploy`、`/docs` 与 `.md/.sh/.sql/.yml` 等路径。
 
 ### 5. 访问
 

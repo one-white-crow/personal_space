@@ -5,6 +5,7 @@ import authRouter from './auth.js';
 import dataRouter from './data.js';
 import filesRouter from './files.js';
 import hotRouter from './hot.js';
+import { initDb } from './initDb.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -30,6 +31,15 @@ app.use((err, req, res, next) => {
   console.error('[server]', err.message);
   res.status(500).json({ error: '服务内部错误' });
 });
+
+// 启动前幂等建表：schema.sql 全部为 IF NOT EXISTS，已有库也能自动补齐新增表/索引
+try {
+  await initDb();
+  console.log('[server] 数据库表结构已就绪');
+} catch (e) {
+  console.error('[server] 数据库初始化失败:', e.message);
+  process.exit(1);
+}
 
 app.listen(PORT, () => {
   console.log(`[server] 咕嘎管家后端已启动，端口 ${PORT}`);

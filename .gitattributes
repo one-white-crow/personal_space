@@ -1,0 +1,8 @@
+* text=auto
+
+# shell 脚本必须用 LF：Windows 下提交成 CRLF 后，到 Linux 会报
+# /bin/bash^M: bad interpreter
+*.sh   text eol=lf
+Dockerfile text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf

@@ -35,7 +35,9 @@ jobs:
         with:
           context: ./server
           push: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
           # GitHub Actions 缓存：代码改动只影响 COPY src 之后的层，依赖层复用
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -64,6 +66,43 @@ jobs:
             ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }} \
             "command -v rsync >/dev/null 2>&1 || (apt-get update && apt-get install -y rsync)"
 
+      # 注意顺序：快照必须在 rsync 覆盖旧文件【之前】执行，否则备份到的已是新版文件
+      - name: 部署前快照（数据库 + 旧前端/配置 + 版本标记）
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          command_timeout: 10m
+          script: |
+            set -u
+            mkdir -p /opt/guga/backups
+            cd /opt/guga
+            TS=$(date +%Y%m%d-%H%M%S)
+
+            if docker compose exec -T db pg_dump -U guga -Fc guga > "backups/pre-$TS.dump" 2>/dev/null; then
+              echo "数据库快照: backups/pre-$TS.dump ($(du -h "backups/pre-$TS.dump" | cut -f1))"
+            else
+              echo "⚠️ pg_dump 失败（首次部署或数据库未就绪），本次没有数据库快照"
+              rm -f "backups/pre-$TS.dump"
+            fi
+            ls -1t backups/pre-*.dump 2>/dev/null | tail -n +11 | xargs -r rm -f || true
+
+            FILES=""
+            for f in index.html sw.js manifest.webmanifest icons nginx.conf docker-compose.yml; do
+              [ -e "$f" ] && FILES="$FILES $f"
+            done
+            if [ -n "$FILES" ]; then
+              tar czf "backups/frontend-$TS.tar.gz" $FILES 2>/dev/null || true
+              echo "前端与配置快照: backups/frontend-$TS.tar.gz"
+            else
+              echo "⚠️ 服务器上还没有前端文件，跳过前端快照"
+            fi
+            ls -1t backups/frontend-*.tar.gz 2>/dev/null | tail -n +11 | xargs -r rm -f || true
+
+            if [ -f .current_tag ]; then cp .current_tag .previous_tag; fi
+
       - name: 增量同步代码到服务器（rsync）
         run: |
           rsync -avz --delete \
@@ -75,6 +114,11 @@ jobs:
             --exclude='dist/' \
             --exclude='server/uploads/' \
             --exclude='.wbapp_*.genie' \
+            --exclude='.tmp-*' \
+            --exclude='.tmp_*' \
+            --exclude='backups/' \
+            --exclude='.current_tag' \
+            --exclude='.previous_tag' \
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no -p ${{ secrets.SERVER_PORT || 22 }}" \
             ./ ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }}:/opt/guga/
 
@@ -101,20 +145,29 @@ jobs:
             SMTP_PASS=${{ secrets.SMTP_PASS }}
             SMTP_FROM=${{ secrets.SMTP_FROM }}
             EOF
+            docker compose config -q
 
             # 2) 登录 GHCR，只拉取 backend 镜像中变化的层（未变化的层复用本地缓存）
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            export IMAGE_TAG=sha-${{ github.sha }}
             docker compose pull backend
 
-            # 3) 只重启有变化的服务：--no-build 使用拉取的镜像；db/nginx 未变则保持运行
+            # 3) 用确定的 tag 启动（不靠 latest 漂移，任何一个历史版本都能原样拉起）
             docker compose up -d --no-build --remove-orphans
+            echo "$IMAGE_TAG" > .current_tag
 
             # 3.5) nginx.conf 是 bind mount，容器不会被重建，必须主动校验并 reload 才能生效
             docker compose exec -T nginx nginx -t
             docker compose exec -T nginx nginx -s reload
 
             # 4) 清理悬空镜像（清理失败不影响部署结果，避免 prune 并发冲突导致 job 失败）
+            #    带 sha- 前缀的镜像不会被 prune 碰到（它们有 tag，不是 dangling），
+            #    这里只额外把超过 5 个的历史 tag 删掉，留出回退空间又不撑爆磁盘
             docker image prune -f || true
+            docker images ghcr.io/one-white-crow/personal_space-backend --format '{{.Tag}}' \
+              | grep '^sha-' | tail -n +6 | while read -r t; do
+                  docker rmi "ghcr.io/one-white-crow/personal_space-backend:$t" >/dev/null 2>&1 || true
+                done
 
             # 5) 冒烟检查：后端健康接口必须返回 ok
             sleep 2
