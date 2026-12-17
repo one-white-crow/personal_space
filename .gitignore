@@ -25,3 +25,6 @@ server/uploads/*
 # 本地临时验证文件
 .tmp-*
 .tmp_*
+
+# 服务器项目本地归档（含 .env 等敏感文件，切勿提交）
+servers/
