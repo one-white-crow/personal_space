@@ -77,6 +77,7 @@ jobs:
           command_timeout: 10m
           script: |
             set -u
+            umask 077
             mkdir -p /opt/guga/backups
             cd /opt/guga
             TS=$(date +%Y%m%d-%H%M%S)

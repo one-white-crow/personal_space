@@ -13,6 +13,11 @@
 # ============================================================
 set -euo pipefail
 
+if [ "$(id -u)" != "0" ]; then
+  echo "请用 root 运行（需要读取 .env 并访问 Docker 卷）" >&2
+  exit 1
+fi
+
 cd /opt/guga
 
 BACKUP_DIR="${BACKUP_DIR:-/opt/guga/backups/auto}"
